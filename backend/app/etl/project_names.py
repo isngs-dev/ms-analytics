@@ -64,6 +64,9 @@ def _move_rows(session: Session, other: int, keep: int) -> None:
     session.execute(update(Rework).where(Rework.project_id == other, ~exists().where(
         r2.project_id == keep, r2.client_id == Rework.client_id, r2.job_id == Rework.job_id,
         r2.rw_seq == Rework.rw_seq)).values(project_id=keep))
+    # what is left of `other` has a twin in `keep` (same client, job id and rework no.): a duplicate, and it must not keep
+    # the old spelling of the project alive
+    session.execute(delete(Rework).where(Rework.project_id == other))
     session.execute(update(Escalation).where(Escalation.project_id == other).values(project_id=keep))
     session.execute(update(SrcFile).where(SrcFile.project_id == other).values(project_id=keep))
     session.execute(delete(SnapshotMonthly).where(SnapshotMonthly.project_id == other))  # derived, rebuilt on demand

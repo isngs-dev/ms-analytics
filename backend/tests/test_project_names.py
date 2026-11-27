@@ -89,6 +89,28 @@ def test_existing_variants_merge_into_the_project_with_the_most_forms(session):
     assert s.scalar(select(Escalation.project_id)) == big.id and s.scalar(select(SrcFile.project_id)) == big.id
 
 
+def test_colon_and_underscore_spellings_of_a_drive_file_name_are_one_project(session):
+    """'US LawShield: Partner Survey' and 'US LawShield_ Partner Survey' (Drive turns ':' into '_') must be one project,
+    even when the old spelling still owns rework rows that duplicate the other one's."""
+    s = session
+    c = DimClient(name="Integritus")
+    s.add(c); s.flush()
+    new, old = DimProject(client_id=c.id, name="US LawShield: Partner Survey"), DimProject(client_id=c.id, name="US LawShield_ Partner Survey")
+    s.add_all([old, new]); s.flush()
+    mkform(s, c, new, "n1"); mkform(s, c, new, "n2"); mkform(s, c, old, "o1")
+    s.add_all([Rework(client_id=c.id, project_id=new.id, job_id="n1", rw_seq=1, row_hash="r1"),
+               Rework(client_id=c.id, project_id=old.id, job_id="n1", rw_seq=1, row_hash="r2")])  # the same rework, twice
+    s.commit()
+
+    out = fix_project_names(s)
+    s.commit()
+
+    assert out["merged"] == 1
+    assert [p.name for p in s.scalars(select(DimProject))] == ["US LawShield: Partner Survey"]   # the readable spelling survives
+    assert {f.project_id for f in s.scalars(select(Form))} == {new.id} and s.scalar(select(func.count()).select_from(Form)) == 3
+    assert fix_project_names(s) == {"renamed": 0, "merged": 0}
+
+
 def test_a_job_present_under_both_spellings_is_never_overwritten(session):
     s = session
     c = DimClient(name="CXE")

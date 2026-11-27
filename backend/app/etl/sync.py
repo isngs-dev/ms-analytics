@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from ..models import (AppSetting, ColumnMap, Escalation, Form, Rework, SheetRule, SrcFile, SrcRecord, SrcSheet,
                       SyncIssue, SyncLog)
 from ..services.form_escalations import sync_form_escalations
+from .project_names import fix_project_names
 from .discover import TabRule, classify_tab, is_credential_tab, month_from_tab, parse_workbook_name
 from .loader import Loader
 from .parse_sheet import AliasIndex, detect_table, parse_sheet
@@ -139,6 +140,15 @@ def run_sync(session: Session, source: SheetSource, trigger: str = "manual", for
             logger.warning("sync #%s: %s failed: %s: %s", log.id, meta.name, type(exc).__name__, str(exc)[:200])
 
     removed = 0 if had_error else _mark_removed(session, log, {m.drive_file_id for m in files})
+
+    try:  # a Drive file name turns ':' '/' "'" into '_': one project must never show up twice under two spellings
+        fixed = fix_project_names(session)
+        session.commit()
+        if fixed["merged"] or fixed["renamed"]:
+            logger.info("sync #%s: project names: %d merged, %d renamed", log.id, fixed["merged"], fixed["renamed"])
+    except Exception as exc:  # never fail a sync over it
+        session.rollback()
+        logger.warning("sync #%s: project names failed: %s: %s", log.id, type(exc).__name__, str(exc)[:200])
 
     try:  # the 'Client Escalation' column of the form rows counts as escalations too (see the service)
         derived = sync_form_escalations(session)
