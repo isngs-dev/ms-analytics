@@ -73,8 +73,10 @@ def test_classify_tabs():
     # only credential tabs are never read; pivots, e-mails, copies and odd tabs are read and kept as 'reference'
     assert kind("PT January") == "reference" and kind("Pivot Table 19") == "reference"
     assert classify_tab("PT January", r).read_cells and not classify_tab("PT January", r).include
-    assert kind("RW") == "rework" and kind("Escalation") == "escalation"
-    assert kind("Coca Cola Reworks") == "rework" and kind("Rework July") == "rework"
+    # only the month tabs carry data: Rework and Escalation tabs are kept as written, never counted
+    assert kind("RW") == "reference" and kind("Escalation") == "reference"
+    assert kind("Coca Cola Reworks") == "reference" and kind("Rework July") == "reference"
+    assert not classify_tab("Escalation", r).include and not classify_tab("RW", r).include
     assert kind("Master") == "master"
     assert kind("s email") == "reference" and kind("Email Sample to shoppers") == "reference"
     assert kind("Copy of September 2025") == "reference" and kind("Incomplete") == "reference"

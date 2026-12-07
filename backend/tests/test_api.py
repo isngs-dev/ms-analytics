@@ -510,8 +510,9 @@ def test_every_tab_is_browsable_and_covered(api, session):
     cov = api.get("/api/documents/coverage").json()
     kinds = {k["kind"]: k for k in cov["kinds"]}
     assert cov["files"] == 1 and cov["tabs"] == 6 and kinds["ignored"]["tabs"] == 1  # only the login tab is unread
-    assert kinds["reference"]["tabs"] == 2 and kinds["supplementary"]["tabs"] == 1 and kinds["escalation"]["tabs"] == 1
-    assert cov["raw_rows_stored"] == 3 and cov["forms_from_supplementary_tabs"] == 2
+    # one month tab feeds the dashboard; every other tab (Incomplete, Feedback, Data Entry, Updates) is stored as written
+    assert kinds["operational"]["tabs"] == 1 and kinds["reference"]["tabs"] == 4 and "supplementary" not in kinds
+    assert cov["raw_rows_stored"] == 9 and cov["forms_from_supplementary_tabs"] == 0
     assert cov["tabs_never_read"] == [{"file": "TST_Kept Shop_Q2 2026", "tab": "Login Details"}]
 
     doc = api.get("/api/documents").json()["rows"][0]

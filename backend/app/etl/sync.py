@@ -16,11 +16,10 @@ from ..services.form_escalations import sync_form_escalations
 from .project_names import fix_project_names
 from .discover import TabRule, classify_tab, is_credential_tab, month_from_tab, parse_workbook_name
 from .loader import Loader
-from .parse_sheet import AliasIndex, detect_table, parse_sheet
+from .parse_sheet import AliasIndex, parse_sheet
 from .sources import FileMeta, SheetSource
 
-# Operational tabs first so forms exist when rework / escalations try to link to them; reference tabs last, because
-# a form-like one only adds the Job IDs the main tabs do not have.
+# Only the month (operational) tabs carry data into the dashboard; the master tab first, reference tabs last.
 _KIND_ORDER = {"master": 0, "operational": 1, "rework": 2, "escalation": 3, "reference": 4}
 _READ_KINDS = set(_KIND_ORDER)
 _UNCLASSIFIED = TabRule(999, "", "reference", False, True)
@@ -28,29 +27,9 @@ _UNCLASSIFIED = TabRule(999, "", "reference", False, True)
 
 def _process_reference(session: Session, loader: Loader, sheet: SrcSheet, rows, parsed, client,
                        alias_index: AliasIndex, previous_kind: str | None, raw_only: bool = False) -> None:
-    """A tab no rule counts as data. Judge it by its header and data:
-      form-like (Incomplete, Detail..., Copy of ...)  -> supplementary: adds only the Job IDs the main tabs lack
-      client-feedback register (Job Id + Feedback)    -> loaded as escalation / feedback rows
-      anything else (Data Entry, Updates, e-mails ...) -> every row stored as written, browsable in the app."""
-    op = _aliases_for(alias_index, "operational", client.name, parsed.middle)
-    esc = _aliases_for(alias_index, "escalation", client.name, parsed.middle)
-    detected, ps = (None, None) if raw_only else detect_table(rows, op, esc)
-    if detected is not None:
-        session.execute(delete(SrcRecord).where(SrcRecord.sheet_id == sheet.id))  # it may have been raw before
-        sheet.header = None
-        sheet.header_row = ps.header_row
-        if detected == "operational":
-            sheet.kind = "supplementary"
-            loader.process_operational(parsed, ps, client, fill_only=True)
-            loader.end_sheet(Form)
-        else:
-            sheet.kind = "escalation"
-            loader.process_escalation(parsed, ps, client)
-            loader.end_sheet(Escalation)
-        sheet.rows_loaded, sheet.rows_rejected = loader.sheet_loaded, loader.sheet_rejected
-        sheet.rows_duplicate = loader.sheet_dups
-        sheet.rows_placeholder = max(0, len(rows) - ps.header_row - len(ps.rows)) + loader.sheet_skipped
-        return
+    """Every tab that is not a month tab (Escalation, Rework, Client Feedbacks, Incomplete, Updates, e-mails ...).
+    The dashboard is built from the month tabs alone, so nothing of such a tab is turned into forms, escalations or
+    rework: its rows are only stored as written, browsable in Drive Documents."""
     stored = loader.store_records(rows)
     sheet.kind = "reference"
     if previous_kind in ("supplementary", "escalation", "operational", "rework"):  # it used to load typed rows
@@ -280,8 +259,9 @@ def _process_file(session, source, meta: FileMeta, sf: SrcFile, loader: Loader,
         elif not rule.read_cells:  # switched off by an admin rule
             sheet.kind, sheet.include = "ignored", False
             continue
-        elif rule.kind == "client_query":
-            rule = TabRule(rule.priority, rule.pattern, "reference", rule.include, rule.read_cells)
+        elif rule.kind in ("client_query", "rework", "escalation"):
+            # only the month tabs feed the dashboard: an Escalation / Rework tab is kept as written, never counted
+            rule = TabRule(rule.priority, rule.pattern, "reference", False, rule.read_cells)
         if parsed.is_copy and rule.kind in ("operational", "rework", "escalation"):
             # 'Copy of X' repeats workbook X: its forms may only fill Job IDs X lacks, and its rework / escalation
             # rows are kept as written instead of being counted a second time

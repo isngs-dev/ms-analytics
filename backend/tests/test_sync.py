@@ -118,15 +118,13 @@ def test_full_sync(session):
     other = session.scalar(select(DimProject).where(DimProject.name == "Bank One"))
     assert other.qc_detected is False
 
-    # rework rounds, linked to the form
-    rw = session.scalars(select(Rework).where(Rework.job_id == "1002").order_by(Rework.rw_seq)).all()
-    assert [r.rw_seq for r in rw] == [1, 2, 3]
-    assert [r.rw_status for r in rw] == ["Incomplete", "Hold A", "Finalized"]
-    assert all(r.form_id for r in rw)
-
-    # escalation linked to its project via job id; master seeded categories
-    esc = session.scalars(select(Escalation)).one()
-    assert esc.project_id == proj.id and esc.form_id is not None
+    # only the month tabs feed the dashboard: the RW and Escalation tabs are kept as written, never turned into rows
+    assert count(session, Rework) == 0 and count(session, Escalation) == 0
+    sheets = {x.tab_name: x for x in session.scalars(select(SrcSheet))}
+    assert sheets["RW"].kind == "reference" and sheets["Escalation"].kind == "reference"
+    assert not sheets["RW"].include and not sheets["Escalation"].include and sheets["Escalation"].rows_loaded > 0
+    assert sheets["January"].kind == "operational" and sheets["January"].include
+    # the master tab still seeds the error categories
     cats = set(session.scalars(select(DimErrorCategory.name)))
     assert {"Grammar", "Missed Instruction"} <= cats and "All" not in cats
 
@@ -176,7 +174,7 @@ def test_junk_rows_never_break_a_file(session):
                       "Hold", "", "", "", "", "", ""]]
     wb = InMemoryWorkbook(FileMeta("junk", "JNK_Proj_Q1 2026", 2026, 1, t()), {"January": rows, "RW": rw})
     log = run_sync(session, InMemorySource([wb]))
-    assert log.status == "ok" and log.rows_rejected == 2  # one junk operational row + one junk rework row
+    assert log.status == "ok" and log.rows_rejected == 1  # the junk operational row (the RW tab is not read as data)
     forms = {f.job_id: f for f in session.scalars(select(Form))}
     assert set(forms) == {"5001", "5002"}
     assert len(forms["5002"].edit_status) <= 64 and len(forms["5002"].error_category_raw) <= 128
@@ -209,12 +207,12 @@ def test_date_column_and_email_tab_aliases(session):
     run_sync(session, src)
     f = session.scalar(select(Form).where(Form.job_id == "7001"))
     assert f.received_date.isoformat() == "2026-03-02" and f.location == "Store 7" and f.editor_id
-    # the e-mail template and the 'Copy of' tab are read too, but add no second form for the same Job ID
+    # the e-mail template and the 'Copy of' tab are only stored as written: they add no form at all
     assert {tab for _, tab in src.reads} == {"March", "E mail to the shopper", "Copy of March"}
     assert session.scalar(select(func.count()).select_from(Form).where(Form.job_id == "7001")) == 1
     sheets = {s.tab_name: s for s in session.scalars(select(SrcSheet))}
-    assert sheets["Copy of March"].kind == "supplementary" and sheets["Copy of March"].rows_duplicate == 3
-    assert sheets["Copy of March"].rows_loaded == 0 and sheets["E mail to the shopper"].kind == "reference"
+    assert sheets["Copy of March"].kind == "reference" and sheets["E mail to the shopper"].kind == "reference"
+    assert not sheets["Copy of March"].include
     assert f.source_sheet_id == sheets["March"].id  # the real tab keeps ownership of the row
 
 
@@ -251,18 +249,15 @@ def test_every_tab_is_kept_somewhere(session):
     assert log.status == "ok"
     assert {tab for _, tab in src.reads} == {"April", "Incomplete", "Feedback", "Data Entry", "Updates"}  # never the login tab
 
+    # only the April (month) tab makes forms; the form-like 'Incomplete' tab and the 'Feedback' register make none
     forms = {f.job_id: f for f in session.scalars(select(Form))}
-    assert forms["3001"].edit_status == "Finalized"  # the stale 'Incomplete' copy never overwrites the real tab
-    assert forms["3998"].extra["supplementary_tab"] == "Incomplete" and forms["3999"].edit_status == "Hold A"
-    assert forms["3001"].extra.get("supplementary_tab") is None
+    assert set(forms) == {"3001", "3002", "3003"} and forms["3001"].edit_status == "Finalized"
+    assert count(session, Escalation) == 0
 
     sheets = {s.tab_name: s for s in session.scalars(select(SrcSheet))}
-    assert sheets["Incomplete"].kind == "supplementary"
-    assert (sheets["Incomplete"].rows_loaded, sheets["Incomplete"].rows_duplicate) == (2, 1)  # 2 added, 1 already known
-    assert sheets["Feedback"].kind == "escalation" and sheets["Feedback"].rows_loaded == 3
-    esc = {e.job_id: e for e in session.scalars(select(Escalation))}
-    assert esc["3001"].client_feedback == "Bad grammar" and esc["3001"].root_cause == "Rushed"
-    assert esc["3001"].form_id == forms["3001"].id and esc["3002"].corrective_action is None
+    assert sheets["April"].kind == "operational"
+    assert sheets["Incomplete"].kind == "reference" and sheets["Incomplete"].rows_loaded == 3  # stored as written
+    assert sheets["Feedback"].kind == "reference" and sheets["Feedback"].rows_loaded == 3
 
     # everything else is stored as written: header + every non-blank row, numbers without the '.0'
     de = sheets["Data Entry"]
@@ -278,19 +273,23 @@ def test_every_tab_is_kept_somewhere(session):
     # a forced re-read does not duplicate anything
     run_sync(session, src, force=True)
     assert session.scalar(select(func.count()).select_from(SrcRecord).where(SrcRecord.sheet_id == de.id)) == 2
-    assert session.scalar(select(func.count()).select_from(Form).where(Form.job_id == "3998")) == 1
-    assert session.scalar(select(func.count()).select_from(Escalation)) == 3
+    assert session.scalar(select(func.count()).select_from(Form).where(Form.job_id == "3998")) == 0
+    assert session.scalar(select(func.count()).select_from(Escalation)) == 0
 
 
-def test_a_supplementary_tab_that_disappears_removes_only_its_own_forms(session):
-    src = InMemorySource([kept_workbook()])
+def test_a_tab_that_used_to_load_rows_is_cleaned_when_it_is_no_longer_a_month_tab(session):
+    """Rows a non-month tab loaded earlier (an Escalation tab, a form-like 'Incomplete' tab) leave the analytics."""
+    src = InMemorySource([alpha()])
     run_sync(session, src)
-    wb = kept_workbook()
-    wb.tabs["Incomplete"] = [["Note"], ["nothing here any more"]]
-    wb.meta = FileMeta("kept", "TST_Kept Shop_Q2 2026", 2026, 2, t(12))
+    sheet = session.scalar(select(SrcSheet).where(SrcSheet.tab_name == "Escalation"))
+    session.add(Escalation(client_id=session.scalar(select(DimClient.id)), project_id=session.scalar(select(DimProject.id)),
+                           job_id="legacy", source_sheet_id=sheet.id, row_hash="legacy-esc"))
+    sheet.kind, sheet.content_hash = "escalation", None  # as an older version of the app had left it
+    session.commit()
+    wb = alpha(modified=t(12))
     run_sync(session, InMemorySource([wb]))
-    live = {f.job_id for f in session.scalars(select(Form).where(Form.deleted_at.is_(None)))}
-    assert "3998" not in live and "3999" not in live and {"3001", "3002", "3003"} <= live
+    live = session.scalars(select(Escalation).where(Escalation.deleted_at.is_(None))).all()
+    assert [e.job_id for e in live] == [] and session.get(SrcSheet, sheet.id).kind == "reference"
 
 
 def test_removed_files_leave_the_analytics_and_come_back(session):

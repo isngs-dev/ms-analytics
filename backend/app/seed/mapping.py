@@ -119,21 +119,21 @@ STATUS_FIELDS = ["input_status", "edit_status", "qc_status", "incomplete_status"
 
 # (priority, regex on tab name, kind, include in fact counts, read cells at all)
 #
-# Every tab is read except credentials. A tab no rule counts as data (kind 'reference', include False) is still
-# stored: its rows are kept as written, and if it is a form-like or feedback-register table the sync detects that
-# from its header (see etl.parse_sheet.detect_table) and loads what the main tabs do not already have.
+# Every tab is read except credentials, but ONLY the month tabs (kind 'operational') feed the dashboard. Every other
+# tab (Escalation, Rework, Client Feedbacks, Incomplete, Updates, pivots ...) is kept as written (kind 'reference',
+# include False) and never turned into forms, escalations or rework.
 SHEET_RULES = [
     (10, r"login|credential|password", "ignored", False, False),  # holds plaintext credentials: never read
     (20, r"^master", "master", False, True),  # read only to seed categories
     (30, r"^pt\b|pivot", "reference", False, True),
     (40, r"email|^update|^notes?$", "reference", False, True),
     (41, r"^e[\s\-_.]*mail", "reference", False, True),  # 'E mail to the shopper'
-    (42, r"^copy of ", "reference", False, True),  # copies of month tabs: only Job IDs missing elsewhere are added
-    (50, r"^(rw|rework)\b", "rework", True, True),
-    (55, r"re-?works?\b", "rework", True, True),  # 'Coca Cola Reworks', 'Rework July'
-    (60, r"escalat", "escalation", True, True),
+    (42, r"^copy of ", "reference", False, True),  # copies of month tabs: kept as written
+    (50, r"^(rw|rework)\b", "reference", False, True),
+    (55, r"re-?works?\b", "reference", False, True),  # 'Coca Cola Reworks', 'Rework July'
+    (60, r"escalat", "reference", False, True),  # escalations are read from the month tabs' Client Escalation column
     (70, r"query to client", "reference", False, True),
-    (80, r"^incomplete$", "reference", False, True),  # historical copy; only Job IDs missing elsewhere are added
+    (80, r"^incomplete$", "reference", False, True),  # historical copy: kept as written
     (90, r"^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[\s\-_]*(\d{2,4})?$",
      "operational", True, True),
 ]

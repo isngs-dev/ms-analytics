@@ -34,8 +34,10 @@ def test_mock_flows_through_etl(session):
     # NVA Car Wash ended in 2025, so 14 of the 15 projects are active in this window
     assert session.scalar(select(func.count()).select_from(DimProject)) == 14
     assert session.scalar(select(func.count()).select_from(Form)) > 3000
-    assert session.scalar(select(func.count()).select_from(Rework)) > 50
-    assert session.scalar(select(func.count()).select_from(Escalation)) >= 1
+    assert session.scalar(select(func.count()).select_from(Rework)) == 0  # the RW tab is not a month tab
+    # escalations come from the month tabs' Client Escalation column only
+    noted = session.scalar(select(func.count()).select_from(Form).where(func.btrim(func.coalesce(Form.client_escalation, "")) != ""))
+    assert session.scalar(select(func.count()).select_from(Escalation).where(Escalation.deleted_at.is_(None))) == noted
     assert session.scalar(select(func.count()).select_from(DimPerson)) <= 12
 
     qc_expected = {p.name for p in PROJECTS if p.qc and p.name != "Car Wash Visits"}
